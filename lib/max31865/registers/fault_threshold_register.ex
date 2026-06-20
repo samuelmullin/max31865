@@ -9,14 +9,14 @@ defmodule Max31865.Registers.FaultThresholdRegister do
 
   The default state for the low registers is 0, the default state for the high registers is 65,535.
   """
-  alias Circuits.SPI
+  alias Max31865.SPI
 
   @high_fault_threshold_read_register <<0x03>>
   @low_fault_threshold_read_register <<0x05>>
   @high_fault_threshold_write_register <<0x83>>
   @low_fault_threshold_write_register <<0x85>>
 
-  @doc"""
+  @doc """
   Read a fault threshold register.
 
   Parameters:
@@ -30,11 +30,14 @@ defmodule Max31865.Registers.FaultThresholdRegister do
   def read(:low, max_ref), do: read_register(@low_fault_threshold_read_register, max_ref)
 
   defp read_register(register, max_ref) do
-    {:ok, <<0x00, threshold::size(16)>>} = SPI.transfer(max_ref, <<register::binary, 0x00, 0x00>>)
-    {:ok, threshold}
+    case SPI.transfer(max_ref, <<register::binary, 0x00, 0x00>>) do
+      {:ok, <<0x00, threshold::size(16)>>} -> {:ok, threshold}
+      {:ok, response} -> {:error, {:unexpected_response, response}}
+      {:error, _reason} = error -> error
+    end
   end
 
-  @doc"""
+  @doc """
   Write to a fault threshold register.
 
   Paramaters:
@@ -45,17 +48,27 @@ defmodule Max31865.Registers.FaultThresholdRegister do
 
     Returns a tuple of `{:ok, value}` where value is the new threshold written to the requested register.
   """
-  def write(:high, threshold, max_ref), do: write_register(@high_fault_threshold_write_register, threshold, max_ref)
-  def write(:low, threshold, max_ref), do: write_register(@low_fault_threshold_write_register, threshold, max_ref)
+  def write(:high, threshold, max_ref),
+    do: write_register(@high_fault_threshold_write_register, threshold, max_ref)
+
+  def write(:low, threshold, max_ref),
+    do: write_register(@low_fault_threshold_write_register, threshold, max_ref)
 
   defp write_register(register, threshold, max_ref) do
-    threshold = encode_threshold(threshold)
-    {:ok, <<0x00, 0x00, 0x00>>} = SPI.transfer(max_ref, <<register::binary, threshold::binary>>)
-    {:ok, threshold}
+    encoded_threshold = encode_threshold(threshold)
+
+    case SPI.transfer(max_ref, <<register::binary, encoded_threshold::binary>>) do
+      {:ok, _response} -> {:ok, threshold}
+      {:error, _reason} = error -> error
+    end
   end
 
-  defp encode_threshold(threshold) when threshold < 0, do: raise("Fault threshold must be above 0")
-  defp encode_threshold(threshold) when threshold <= 255, do: <<0x00, :binary.encode_unsigned(threshold)>>
+  defp encode_threshold(threshold) when threshold < 0,
+    do: raise("Fault threshold must be above 0")
+
+  defp encode_threshold(threshold) when threshold <= 255, do: <<0x00, threshold>>
   defp encode_threshold(threshold) when threshold <= 65535, do: :binary.encode_unsigned(threshold)
-  defp encode_threshold(_threshold), do: raise("Fault threshold must be less than or equal to 65535")
+
+  defp encode_threshold(_threshold),
+    do: raise("Fault threshold must be less than or equal to 65535")
 end

@@ -1,10 +1,9 @@
 defmodule Max31865.Server do
   use GenServer
 
-  alias Circuits.SPI
   alias Max31865.Conversions
   alias Max31865.Registers.ConfigRegister
-
+  alias Max31865.SPI
 
   @moduledoc """
   Server to interact with Max31865 connected via SPI.
@@ -31,18 +30,17 @@ defmodule Max31865.Server do
             max_ref: nil,
             name: __MODULE__
 
-
   @type t() :: %__MODULE__{
-    rtd_nominal: integer(),
-    ref_resistor: float(),
-    spi_device: integer(),
-    spi_device_cs_pin: integer(),
-    rtd_wires: integer(),
-    auto_convert: boolean(),
-    filter_select_mode: integer(),
-    name: atom(),
-    max_ref: any() | nil
-  }
+          rtd_nominal: integer(),
+          ref_resistor: float(),
+          spi_device: integer(),
+          spi_device_cs_pin: integer(),
+          rtd_wires: integer(),
+          auto_convert: boolean(),
+          filter_select_mode: integer(),
+          name: atom(),
+          max_ref: any() | nil
+        }
 
   # --- Public API ---
   def start_link(config) do
@@ -50,46 +48,67 @@ defmodule Max31865.Server do
     GenServer.start_link(__MODULE__, config, name: name)
   end
 
-  @doc"""
+  @doc """
   Returns the temperature in degrees celcius.  The result is calculated mathematically using the formula found in the datasheet:
   https://datasheets.maximintegrated.com/en/ds/MAX31865.pdf
   """
   def get_temp(name \\ __MODULE__), do: GenServer.call(name, :get_temp)
 
-  @doc"""
+  @doc """
   Returns the resistance calculated from the RTD.
   """
   def get_resistance(name \\ __MODULE__), do: GenServer.call(name, :get_resistance)
 
-  @doc"""
+  @doc """
   Returns a [Config Register](`Max31865.Registers.ConfigRegister`) struct with the current contents of the register.
   """
   def get_config(name \\ __MODULE__), do: GenServer.call(name, :get_config)
 
-  @doc"""
+  @doc """
   Clears any faults set in the [Fault Register](`Max31865.Registers.FaultRegister`).
   """
   def clear_faults(name \\ __MODULE__), do: GenServer.call(name, :clear_fault_register)
 
-  @doc"""
+  @doc """
   Returns the reference to the SPI connection that was opened for this Server.
   """
   def get_max_ref(name \\ __MODULE__), do: GenServer.call(name, :get_max_ref)
 
   @impl true
   def init(config) do
-    server = struct(__MODULE__, config)
+    with {:ok, server} <- new(config),
+         {:ok, max_ref} <-
+           SPI.open("spidev#{server.spi_device}.#{server.spi_device_cs_pin}",
+             mode: 1,
+             speed_hz: 500_000
+           ) do
+      server = struct(server, max_ref: max_ref)
 
-    # Open SPI connection
-    {:ok, max_ref} = SPI.open("spidev#{server.spi_device}.#{server.spi_device_cs_pin}", mode: 1, speed_hz: 500_000)
+      case ConfigRegister.write(server_to_register(server), server.max_ref) do
+        {:error, _reason} = error -> {:stop, error}
+        _response -> {:ok, server}
+      end
+    else
+      {:error, _reason} = error -> {:stop, error}
+    end
+  end
 
-    server = struct(server, max_ref: max_ref)
+  defp clear_fault_register(server) do
+    case ConfigRegister.read(server.max_ref) do
+      %ConfigRegister{} = config ->
+        case ConfigRegister.write(struct(config, fault_clear: 1), server.max_ref) do
+          {:error, _reason} = error -> error
+          _response -> :ok
+        end
 
-    server
-    |> server_to_register()
-    |> ConfigRegister.write(server.max_ref)
+      {:error, _reason} = error ->
+        error
+    end
+  end
 
-    {:ok, server}
+  @impl true
+  def handle_call(:clear_fault_register, _from, server) do
+    {:reply, clear_fault_register(server), server}
   end
 
   @impl true
@@ -119,29 +138,29 @@ defmodule Max31865.Server do
 
   @impl true
   def handle_cast(:clear_fault_register, server) do
-    ConfigRegister.read(server.max_ref)
-    |> struct([fault_clear: 1])
-    |> ConfigRegister.write(server.max_ref)
-
+    clear_fault_register(server)
     {:noreply, server}
   end
 
   defp server_to_register(%__MODULE__{} = server) do
-    conversion_mode = case server.auto_convert do
-      true -> 1
-      false -> 0
-    end
+    conversion_mode =
+      case server.auto_convert do
+        true -> 1
+        false -> 0
+      end
 
-    three_wire = case server.rtd_wires do
-      2 -> 0
-      3 -> 1
-      4 -> 0
-    end
+    three_wire =
+      case server.rtd_wires do
+        2 -> 0
+        3 -> 1
+        4 -> 0
+      end
 
-    filter_select = case server.filter_select_mode do
-      50 -> 1
-      60 -> 0
-    end
+    filter_select =
+      case server.filter_select_mode do
+        50 -> 1
+        60 -> 0
+      end
 
     %ConfigRegister{
       vbias: conversion_mode,
@@ -151,4 +170,37 @@ defmodule Max31865.Server do
     }
   end
 
+  defp new(config) do
+    with :ok <- validate_known_keys(config),
+         :ok <- validate_config(config) do
+      {:ok, struct(__MODULE__, config)}
+    end
+  end
+
+  defp validate_known_keys(config) do
+    valid_keys = Map.keys(%__MODULE__{}) -- [:__struct__]
+
+    case Keyword.keys(config) -- valid_keys do
+      [] -> :ok
+      unknown_keys -> {:error, {:unknown_config_keys, unknown_keys}}
+    end
+  end
+
+  defp validate_config(config) do
+    validators = [
+      {:rtd_wires, [2, 3, 4]},
+      {:filter_select_mode, [50, 60]},
+      {:auto_convert, [true, false]}
+    ]
+
+    Enum.reduce_while(validators, :ok, fn {key, allowed_values}, :ok ->
+      value = Keyword.get(config, key, Map.fetch!(%__MODULE__{}, key))
+
+      if value in allowed_values do
+        {:cont, :ok}
+      else
+        {:halt, {:error, {:invalid_config, key, value}}}
+      end
+    end)
+  end
 end
