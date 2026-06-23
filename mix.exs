@@ -6,7 +6,7 @@ defmodule Max31865.MixProject do
       app: :max31865,
       version: "0.1.0",
       elixir: "~> 1.13",
-      build_embedded: Mix.env == :prod,
+      build_embedded: Mix.env() == :prod,
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       docs: docs(),
@@ -32,7 +32,7 @@ defmodule Max31865.MixProject do
   defp docs do
     [
       main: "readme",
-      extras: [ "README.md"]
+      extras: ["README.md"]
     ]
   end
 

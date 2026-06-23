@@ -1,65 +1,86 @@
 defmodule Max31865.Conversions do
-  @moduledoc"""
+  @moduledoc """
   Contains logic for performing and obtaining the results of Conversions.
   """
 
   alias Max31865.Server
   alias Max31865.Registers.{ConfigRegister, RTDResistanceRegister}
 
-  @doc"""
+  @doc """
   Returns the current temperature of the RTD in degrees celcius.
 
   If auto_convert mode is enabled, this will be the result of the last conversion.  If it is disabled, a one-shot conversion will be performed and the result of that conversion will be returned.
   """
   def get_temp(%Server{} = server) do
-    get_resistance(server)
-    |> temperature_from_resistance(server.rtd_nominal)
+    case get_resistance(server) do
+      {:error, _reason} = error -> error
+      resistance -> temperature_from_resistance(resistance, server.rtd_nominal)
+    end
   end
 
-  @doc"""
+  @doc """
   Returns the current resistance value for the RTD.
 
   If auto_convert mode is enabled, this will be the result of the last conversion.  If it is disabled, a one-shot conversion will be performed and the result of that conversion will be returned.
   """
   def get_resistance(%Server{} = server) do
-    get_raw_reading(server.auto_convert, server.max_ref)
-    |> resistance_from_reading(server.ref_resistor)
+    case get_raw_reading(server.auto_convert, server.max_ref) do
+      {:ok, raw_reading} -> resistance_from_reading(raw_reading, server.ref_resistor)
+      {:error, _reason} = error -> error
+    end
   end
 
   defp get_raw_reading(_autoconvert = true, max_ref), do: auto_convert_reading(max_ref)
   defp get_raw_reading(_autoconvert = false, max_ref), do: one_shot_reading(max_ref)
 
-
   defp auto_convert_reading(max_ref) do
-    {:ok, raw_reading} = RTDResistanceRegister.read(max_ref)
-    raw_reading
+    RTDResistanceRegister.read(max_ref)
   end
 
   defp one_shot_reading(max_ref) do
     # Enable VBias and Clear Faults, then sleep for 10ms as we wait for the capacitors to charge
-    ConfigRegister.read(max_ref)
-    |> struct([fault_clear: 1, vbias: 1])
-    |> ConfigRegister.write(max_ref)
+    case update_config(max_ref, fault_clear: 1, vbias: 1) do
+      :ok ->
+        Process.sleep(10)
+        convert_once(max_ref)
 
-    Process.sleep(10)
+      {:error, _reason} = error ->
+        error
+    end
+  end
 
-    # Set the one shot mode bit.  It will self clear after a conversion completes.
-    ConfigRegister.read(max_ref)
-    |> struct(one_shot: 1)
-    |> ConfigRegister.write(max_ref)
+  defp convert_once(max_ref) do
+    # Set the one shot mode bit. It will self clear after a conversion completes.
+    case update_config(max_ref, one_shot: 1) do
+      :ok ->
+        # A cycle takes 52ms in 60Hz filter mode or 62.5ms in 50Hz filter mode to complete
+        Process.sleep(65)
 
-    # A cycle takes 52ms in 60Hz filter mode or 62.5ms in 50Hz filter mode to complete
-    Process.sleep(65)
+        try do
+          RTDResistanceRegister.read(max_ref)
+        after
+          disable_vbias(max_ref)
+        end
 
-    # Get the reading
-    {:ok, raw_reading} = RTDResistanceRegister.read(max_ref)
+      {:error, _reason} = error ->
+        disable_vbias(max_ref)
+        error
+    end
+  end
 
-    # Disable VBias to avoid self heating
-    ConfigRegister.read(max_ref)
-    |> struct(vbias: 0)
-    |> ConfigRegister.write(max_ref)
+  defp disable_vbias(max_ref), do: update_config(max_ref, vbias: 0)
 
-    raw_reading
+  defp update_config(max_ref, attrs) do
+    case ConfigRegister.read(max_ref) do
+      %ConfigRegister{} = config ->
+        case ConfigRegister.write(struct(config, attrs), max_ref) do
+          {:error, _reason} = error -> error
+          _response -> :ok
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   defp resistance_from_reading(reading, ref_resistor) do
@@ -78,30 +99,31 @@ defmodule Max31865.Conversions do
     rtd_b = -5.775e-7
 
     z1 = -rtd_a
-    z2 = (rtd_a * rtd_a) - (4 * rtd_b)
-    z3 = (4 * rtd_b) / rtd_nominal
+    z2 = rtd_a * rtd_a - 4 * rtd_b
+    z3 = 4 * rtd_b / rtd_nominal
     z4 = 2 * rtd_b
 
-    temp = z2 + (z3 * resistance)
+    temp = z2 + z3 * resistance
     (:math.sqrt(temp) + z1) / z4
   end
 
   defp apply_alternative_formula(temp, _, _) when temp >= 0, do: temp
+
   defp apply_alternative_formula(_, resistance, rtd_nominal) do
-    raw_reading = (resistance / rtd_nominal) * 100
+    raw_reading = resistance / rtd_nominal * 100
     rpoly = raw_reading
-    temp = -242.02 + (2.2228 * rpoly)
+    temp = -242.02 + 2.2228 * rpoly
 
     rpoly = rpoly * raw_reading
-    temp = temp + (2.5859e-3 * rpoly)
+    temp = temp + 2.5859e-3 * rpoly
 
     rpoly = rpoly * raw_reading
-    temp = temp - (4.8260e-6 * rpoly)
+    temp = temp - 4.8260e-6 * rpoly
 
     rpoly = rpoly * raw_reading
-    temp = temp - (2.8183e-8 * rpoly)
+    temp = temp - 2.8183e-8 * rpoly
 
     rpoly = rpoly * raw_reading
-    temp + (1.5243e-10 * rpoly)
+    temp + 1.5243e-10 * rpoly
   end
 end
