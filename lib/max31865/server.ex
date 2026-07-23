@@ -85,11 +85,11 @@ defmodule Max31865.Server do
       server = struct(server, max_ref: max_ref)
 
       case ConfigRegister.write(server_to_register(server), server.max_ref) do
-        {:error, _reason} = error -> {:stop, error}
+        {:error, reason} -> {:stop, reason}
         _response -> {:ok, server}
       end
     else
-      {:error, _reason} = error -> {:stop, error}
+      {:error, reason} -> {:stop, reason}
     end
   end
 
@@ -188,19 +188,26 @@ defmodule Max31865.Server do
 
   defp validate_config(config) do
     validators = [
-      {:rtd_wires, [2, 3, 4]},
-      {:filter_select_mode, [50, 60]},
-      {:auto_convert, [true, false]}
+      {:rtd_nominal, &positive_number?/1},
+      {:ref_resistor, &positive_number?/1},
+      {:spi_device, &non_negative_integer?/1},
+      {:spi_device_cs_pin, &non_negative_integer?/1},
+      {:rtd_wires, &(&1 in [2, 3, 4])},
+      {:filter_select_mode, &(&1 in [50, 60])},
+      {:auto_convert, &is_boolean/1}
     ]
 
-    Enum.reduce_while(validators, :ok, fn {key, allowed_values}, :ok ->
+    Enum.reduce_while(validators, :ok, fn {key, valid?}, :ok ->
       value = Keyword.get(config, key, Map.fetch!(%__MODULE__{}, key))
 
-      if value in allowed_values do
+      if valid?.(value) do
         {:cont, :ok}
       else
         {:halt, {:error, {:invalid_config, key, value}}}
       end
     end)
   end
+
+  defp positive_number?(value), do: is_number(value) and value > 0
+  defp non_negative_integer?(value), do: is_integer(value) and value >= 0
 end

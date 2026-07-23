@@ -56,16 +56,30 @@ defmodule Max31865.Conversions do
         # A cycle takes 52ms in 60Hz filter mode or 62.5ms in 50Hz filter mode to complete
         Process.sleep(65)
 
-        try do
-          RTDResistanceRegister.read(max_ref)
-        after
-          disable_vbias(max_ref)
-        end
+        RTDResistanceRegister.read(max_ref)
+        |> finish_one_shot(max_ref)
 
       {:error, _reason} = error ->
-        disable_vbias(max_ref)
-        error
+        finish_one_shot(error, max_ref)
     end
+  end
+
+  defp finish_one_shot(result, max_ref) do
+    case disable_vbias(max_ref) do
+      :ok ->
+        result
+
+      {:error, cleanup_reason} ->
+        cleanup_failed(result, cleanup_reason)
+    end
+  end
+
+  defp cleanup_failed({:ok, _raw_reading}, cleanup_reason) do
+    {:error, {:cleanup_failed, cleanup_reason}}
+  end
+
+  defp cleanup_failed({:error, read_reason}, cleanup_reason) do
+    {:error, {:read_failed_and_cleanup_failed, read_reason, cleanup_reason}}
   end
 
   defp disable_vbias(max_ref), do: update_config(max_ref, vbias: 0)
