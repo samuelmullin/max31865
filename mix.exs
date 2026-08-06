@@ -5,7 +5,7 @@ defmodule Max31865.MixProject do
     [
       app: :max31865,
       version: "0.1.0",
-      elixir: "~> 1.13",
+      elixir: "~> 1.19",
       build_embedded: Mix.env() == :prod,
       start_permanent: Mix.env() == :prod,
       deps: deps(),
@@ -24,7 +24,7 @@ defmodule Max31865.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:circuits_spi, "~> 1.3"},
+      {:circuits_spi, "~> 2.0"},
       {:ex_doc, ">= 0.0.0", only: :dev, runtime: false}
     ]
   end
