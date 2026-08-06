@@ -23,22 +23,33 @@ defp deps do
 
 ## Usage
 
-Start the server, passing in any required config.  The will allow for one-shot conversions using Spidev0.0 on a raspberry pi with a PT100 connected with either 2 or 4 wires.  For more information on configuration options, please see the [Server module](`Max31865.Server`).
+Start the server, passing in any required config. The example below allows one-shot conversions using Spidev0.1 on a Raspberry Pi with a three-wire PT100. For more information on configuration options, please see the [Server module](`Max31865.Server`).
 
 ```elixir
-  def application do
-    [
-      {Max3186.Server, [rtd_wires: 3, spi_device_cs_pin: 1]}
-      extra_applications: [:logger]
-    ]
-  end
+def application do
+  [
+    extra_applications: [:logger],
+    mod: {MyApp.Application, []}
+  ]
+end
+
+def start(_type, _args) do
+  children = [
+    {Max31865.Server, [rtd_wires: 3, spi_device_cs_pin: 1]}
+  ]
+
+  Supervisor.start_link(children, strategy: :one_for_one)
+end
 ```
 
-Then you can get the temperature of the probe.  A conversion takes ~75ms to complete in one-shot mode.  The values returned are in degrees celcius.
+Then you can get the temperature of the probe. A conversion takes ~75ms to complete in one-shot mode. Successful values are returned in degrees Celsius; hardware, fault, and cleanup failures return `{:error, reason}`.
 
 ```elixir
 iex(1)> Max31865.get_temp()
 22.79218286783738
+iex(2)> Max31865.get_resistance()
+102.14
+iex(3)> Max31865.get_temp()
+{:error, :read_threshold_fault}
 ```
-
 

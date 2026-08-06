@@ -4,7 +4,7 @@ defmodule Max31865.Conversions do
   """
 
   alias Max31865.Server
-  alias Max31865.Registers.{ConfigRegister, RTDResistanceRegister}
+  alias Max31865.Registers.{ConfigRegister, FaultRegister, RTDResistanceRegister}
 
   @doc """
   Returns the current temperature of the RTD in degrees celcius.
@@ -35,6 +35,7 @@ defmodule Max31865.Conversions do
 
   defp auto_convert_reading(max_ref) do
     RTDResistanceRegister.read(max_ref)
+    |> check_fault_register(max_ref)
   end
 
   defp one_shot_reading(max_ref) do
@@ -56,16 +57,60 @@ defmodule Max31865.Conversions do
         # A cycle takes 52ms in 60Hz filter mode or 62.5ms in 50Hz filter mode to complete
         Process.sleep(65)
 
-        try do
-          RTDResistanceRegister.read(max_ref)
-        after
-          disable_vbias(max_ref)
-        end
+        RTDResistanceRegister.read(max_ref)
+        |> check_fault_register(max_ref)
+        |> finish_one_shot(max_ref)
 
       {:error, _reason} = error ->
-        disable_vbias(max_ref)
+        finish_one_shot(error, max_ref)
+    end
+  end
+
+  # RTDResistanceRegister's own fault bit only catches readings outside the
+  # (rarely-configured) Fault Threshold Register bounds. The chip's other
+  # fault conditions — a disconnected/open RTD lead (ref_in_low, ref_in_high,
+  # rtd_in_low) or a VBIAS voltage problem (over_under_voltage) — are latched
+  # separately in the Fault Register and are otherwise silently ignored,
+  # letting a lead-open condition produce a bogus-but-plausible temperature
+  # instead of a clear error. Check it while VBIAS is still enabled, since
+  # that's when these bits are populated.
+  defp check_fault_register({:error, _reason} = error, _max_ref), do: error
+
+  defp check_fault_register({:ok, _raw_reading} = ok, max_ref) do
+    case FaultRegister.read(max_ref) do
+      %FaultRegister{} = faults ->
+        if sensor_fault?(faults), do: {:error, {:sensor_fault, faults}}, else: ok
+
+      {:error, _reason} = error ->
         error
     end
+  end
+
+  defp sensor_fault?(%FaultRegister{} = faults) do
+    faults.rtd_high_threshold == 1 or
+      faults.rtd_low_threshold == 1 or
+      faults.ref_in_low == 1 or
+      faults.ref_in_high == 1 or
+      faults.rtd_in_low == 1 or
+      faults.over_under_voltage == 1
+  end
+
+  defp finish_one_shot(result, max_ref) do
+    case disable_vbias(max_ref) do
+      :ok ->
+        result
+
+      {:error, cleanup_reason} ->
+        cleanup_failed(result, cleanup_reason)
+    end
+  end
+
+  defp cleanup_failed({:ok, _raw_reading}, cleanup_reason) do
+    {:error, {:cleanup_failed, cleanup_reason}}
+  end
+
+  defp cleanup_failed({:error, read_reason}, cleanup_reason) do
+    {:error, {:read_failed_and_cleanup_failed, read_reason, cleanup_reason}}
   end
 
   defp disable_vbias(max_ref), do: update_config(max_ref, vbias: 0)

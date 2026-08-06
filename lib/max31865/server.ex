@@ -14,7 +14,7 @@ defmodule Max31865.Server do
   - ref_resistor: The resistance of the reference resistor.  Defaults to 430.0 for use with the PT100.  Set to 4300.0 for the PT1000.
   - spi_device: The SPI device being used. Defaults to 0.
   - spi_device_cs_pin: The CS pin for the SPI device being used.  Defaults to 0.
-  - rtd_wires: Whether 3 wire mode should be enabled.  Defaults to false for use in 2/4 wire mode.  Set to true for use in 3 wire mode.
+  - rtd_wires: The number of wires used to connect the RTD — 2, 3, or 4. Defaults to 4.
   - auto_convert:  Whether auto-conversion mode should be used - if true, the module will constantly measure resistance.  This introduces self heating as it requires the VBias to be enabled constantly, so unless you have a particular need for it, using one shot measurements is recommended.
   - filter_select_mode: Determines whether to filter for 50hz or 60hz noise from the mains.  If you live in North America, the default (60) will work.
 
@@ -85,11 +85,11 @@ defmodule Max31865.Server do
       server = struct(server, max_ref: max_ref)
 
       case ConfigRegister.write(server_to_register(server), server.max_ref) do
-        {:error, _reason} = error -> {:stop, error}
+        {:error, reason} -> {:stop, reason}
         _response -> {:ok, server}
       end
     else
-      {:error, _reason} = error -> {:stop, error}
+      {:error, reason} -> {:stop, reason}
     end
   end
 
@@ -188,19 +188,26 @@ defmodule Max31865.Server do
 
   defp validate_config(config) do
     validators = [
-      {:rtd_wires, [2, 3, 4]},
-      {:filter_select_mode, [50, 60]},
-      {:auto_convert, [true, false]}
+      {:rtd_nominal, &positive_number?/1},
+      {:ref_resistor, &positive_number?/1},
+      {:spi_device, &non_negative_integer?/1},
+      {:spi_device_cs_pin, &non_negative_integer?/1},
+      {:rtd_wires, &(&1 in [2, 3, 4])},
+      {:filter_select_mode, &(&1 in [50, 60])},
+      {:auto_convert, &is_boolean/1}
     ]
 
-    Enum.reduce_while(validators, :ok, fn {key, allowed_values}, :ok ->
+    Enum.reduce_while(validators, :ok, fn {key, valid?}, :ok ->
       value = Keyword.get(config, key, Map.fetch!(%__MODULE__{}, key))
 
-      if value in allowed_values do
+      if valid?.(value) do
         {:cont, :ok}
       else
         {:halt, {:error, {:invalid_config, key, value}}}
       end
     end)
   end
+
+  defp positive_number?(value), do: is_number(value) and value > 0
+  defp non_negative_integer?(value), do: is_integer(value) and value >= 0
 end
