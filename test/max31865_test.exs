@@ -20,7 +20,8 @@ defmodule Max31865.FakeSPI do
         rtd_reads: Keyword.get(opts, :rtd_reads, []),
         threshold_high: Keyword.get(opts, :threshold_high, 0),
         threshold_low: Keyword.get(opts, :threshold_low, 0),
-        write_responses: Keyword.get(opts, :write_responses, [])
+        write_responses: Keyword.get(opts, :write_responses, []),
+        fault_register: Keyword.get(opts, :fault_register, 0)
       })
     end)
   end
@@ -66,6 +67,10 @@ defmodule Max31865.FakeSPI do
     {response, %{state | rtd_reads: rest}}
   end
 
+  defp handle_transfer(<<0x07, 0x00>>, state) do
+    {{:ok, <<0x00, state.fault_register>>}, state}
+  end
+
   defp handle_transfer(data, state) do
     {{:ok, data}, state}
   end
@@ -86,7 +91,7 @@ defmodule Max31865.FakeSPI do
   defp reset_opts?(opts) do
     Keyword.keyword?(opts) and
       Enum.any?(opts, fn {key, _value} ->
-        key in [:config, :rtd_reads, :threshold_high, :threshold_low, :write_responses]
+        key in [:config, :rtd_reads, :threshold_high, :threshold_low, :write_responses, :fault_register]
       end)
   end
 
@@ -97,7 +102,8 @@ defmodule Max31865.FakeSPI do
       threshold_high: 0,
       threshold_low: 0,
       transfers: [],
-      write_responses: []
+      write_responses: [],
+      fault_register: 0
     }
   end
 end
@@ -169,11 +175,60 @@ defmodule Max31865Test do
     assert Max31865.get_resistance(name) == 107.5
   end
 
+  test "get_resistance surfaces a hardware-detected fault instead of returning a bogus reading" do
+    # rtd_in_low set (bit 3) — the fault bit an open/disconnected RTD lead
+    # trips. RTDResistanceRegister's own threshold-fault bit is unset, so
+    # without checking the Fault Register this would silently succeed.
+    Max31865.FakeSPI.reset(
+      rtd_reads: [{:ok, <<0x00, 0x40, 0x00>>}],
+      fault_register: 0x08
+    )
+
+    name = start_server!()
+
+    assert Max31865.get_resistance(name) ==
+             {:error,
+              {:sensor_fault,
+               %Max31865.Registers.FaultRegister{
+                 rtd_high_threshold: 0,
+                 rtd_low_threshold: 0,
+                 ref_in_low: 0,
+                 ref_in_high: 0,
+                 rtd_in_low: 1,
+                 over_under_voltage: 0
+               }}}
+  end
+
+  test "a hardware-detected fault still disables vbias during cleanup" do
+    Max31865.FakeSPI.reset(rtd_reads: [{:ok, <<0x00, 0x40, 0x00>>}], fault_register: 0x08)
+    name = start_server!()
+
+    Max31865.get_resistance(name)
+
+    assert Max31865.FakeSPI.config() < 128
+  end
+
   test "get_temp returns calculated temperature for successful reads" do
     Max31865.FakeSPI.reset([{:ok, <<0x00, 0x40, 0x00>>}])
     name = start_server!()
 
     assert_in_delta Max31865.get_temp(name), 19.24465, 0.00001
+  end
+
+  test "get_temp surfaces a hardware-detected fault instead of a bogus temperature" do
+    Max31865.FakeSPI.reset(rtd_reads: [{:ok, <<0x00, 0x40, 0x00>>}], fault_register: 0x08)
+    name = start_server!()
+
+    assert {:error, {:sensor_fault, %Max31865.Registers.FaultRegister{rtd_in_low: 1}}} =
+             Max31865.get_temp(name)
+  end
+
+  test "auto-convert reads also surface hardware-detected faults" do
+    Max31865.FakeSPI.reset(rtd_reads: [{:ok, <<0x00, 0x40, 0x00>>}], fault_register: 0x08)
+    name = start_server!(auto_convert: true)
+
+    assert {:error, {:sensor_fault, %Max31865.Registers.FaultRegister{rtd_in_low: 1}}} =
+             Max31865.get_resistance(name)
   end
 
   test "auto-convert reads current RTD value without starting one-shot conversion" do
